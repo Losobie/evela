@@ -29,11 +29,11 @@ func (ui *analyzerUI) helpMenu() *fyne.Menu {
 
 func (ui *analyzerUI) openAbout() {
 	profile, _ := url.Parse("https://github.com/Losobie")
-	author := widget.NewHyperlink("Losobie on GitHub", profile)
+	author := newURLHyperlink("Losobie on GitHub", profile)
 	character := widget.NewLabel(`In-game character: "Clento Loso"`)
 	note := widget.NewLabel("This application was vibe coded using Codex.")
 	note.Wrapping = fyne.TextWrapWord
-	viewer := newPopupWindow("About", container.NewVBox(author, character, note), ui.window)
+	viewer := newPopupWindow("About", author.withTooltip(container.NewVBox(author, character, note)), ui.window)
 	viewer.Resize(fyne.NewSize(460, 220))
 	viewer.Show()
 }

@@ -40,7 +40,7 @@ type analyzerUI struct {
 	miningTotals                      miningAmounts
 	hasMining                         bool
 	miningVolume                      bool
-	releaseLink                       *widget.Hyperlink
+	releaseLink                       *urlHyperlink
 	releaseCheckStatus                string
 	progress                          *widget.ProgressBar
 	refresh                           *widget.Button
@@ -140,7 +140,7 @@ func newAnalyzerUI(window fyne.Window) *analyzerUI {
 	ui.summary = widget.NewLabel("Waiting for logs…")
 	ui.summary.TextStyle.Bold = true
 	ui.summary.Truncation = fyne.TextTruncateEllipsis
-	ui.releaseLink = widget.NewHyperlink("New release available", nil)
+	ui.releaseLink = newURLHyperlink("New release available", nil)
 	ui.releaseLink.Hide()
 	ui.progress = widget.NewProgressBar()
 	ui.progress.Hide()
@@ -295,5 +295,5 @@ func (ui *analyzerUI) content() fyne.CanvasObject {
 		}
 	}
 	footer := container.NewVBox(widget.NewSeparator(), container.NewBorder(nil, nil, nil, ui.releaseLink, ui.summary))
-	return container.NewPadded(container.NewBorder(controls, footer, nil, nil, tabs))
+	return ui.releaseLink.withTooltip(container.NewPadded(container.NewBorder(controls, footer, nil, nil, tabs)))
 }

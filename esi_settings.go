@@ -90,13 +90,14 @@ func (ui *analyzerUI) openESISettings() {
 		return
 	}
 	portal, _ := url.Parse("https://developers.eveonline.com/applications")
+	developerLink := newURLHyperlink("Open EVE developer applications", portal)
 	applicationForm := widget.NewForm(widget.NewFormItem("Client ID", ui.clientID), widget.NewFormItem("Callback", ui.callback))
 	application := container.NewVScroll(container.NewVBox(
 		applicationForm,
-		widget.NewLabel("Scopes:\n"+shipScope+"\n"+locationScope+"\n"+structureScope), widget.NewHyperlink("Open EVE developer applications", portal),
+		widget.NewLabel("Scopes:\n"+shipScope+"\n"+locationScope+"\n"+structureScope), developerLink,
 		widget.NewButton("Save application configuration", func() { ui.requestESIConfiguration("configure") })))
 	ui.esiApplication = application
-	ui.esiDialog = newPopupWindow("ESI configuration", application, ui.window)
+	ui.esiDialog = newPopupWindow("ESI configuration", developerLink.withTooltip(application), ui.window)
 	ui.esiDialog.SetOnClosed(func() { ui.esiDialog = nil })
 	ui.esiDialog.Resize(fyne.NewSize(780, 420))
 	ui.esiDialog.Show()
