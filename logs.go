@@ -18,8 +18,9 @@ type cachedLog struct {
 }
 
 type logIndex struct {
-	files map[string]cachedLog
-	cache *logCache
+	files         map[string]cachedLog
+	cache         *logCache
+	modifiedSince time.Time // Optional prefilter for the proxy's background activity scan.
 }
 
 type logSnapshot struct {
@@ -79,6 +80,9 @@ func (index *logIndex) refresh(ctx context.Context, directory string, cutoff tim
 		info, statErr := entry.Info()
 		if statErr != nil {
 			snapshot.Warnings = append(snapshot.Warnings, entry.Name()+": "+statErr.Error())
+			continue
+		}
+		if info.ModTime().Before(index.modifiedSince) {
 			continue
 		}
 		if cached, ok := index.files[path]; ok && cached.Size == info.Size() && cached.Modified.Equal(info.ModTime()) {

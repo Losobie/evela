@@ -19,6 +19,8 @@ import (
 
 const defaultESIProxyURL = "http://localhost:8088/esi-proxy"
 const esiCompatibilityDate = "2026-10-16"
+const proxyActivityWindow = 15 * time.Minute
+const proxyIdleStatus = "Paused · no recent game logs"
 
 var (
 	errProxyRevoked = errors.New("ESI Proxy registration revoked. Connect again in Configure ESI")
@@ -57,7 +59,28 @@ type esiProxy struct {
 	http         *http.Client
 	ready        bool
 	accounts     map[int64]*esiAccount
+	recentPilots map[string]bool
 	backoffUntil map[proxyOperation]time.Time
+}
+
+// Game timestamps keep copied archives from activating a pilot. EntrySeconds
+// includes noncombat messages, and a new session may still have only a header.
+func recentProxyPilots(snapshot *logSnapshot, now time.Time) map[string]bool {
+	recent := make(map[string]bool)
+	cutoff := now.Add(-proxyActivityWindow).Unix()
+	for _, log := range snapshot.Logs {
+		start := log.SessionStarted.Unix()
+		if start >= cutoff && start <= now.Unix() {
+			recent[characterKey(log.Character)] = true
+			continue
+		}
+		// EntrySeconds is sorted. Ignore future timestamps from a skewed clock.
+		i, _ := slices.BinarySearch(log.EntrySeconds, cutoff)
+		if i < len(log.EntrySeconds) && log.EntrySeconds[i] <= now.Unix() {
+			recent[characterKey(log.Character)] = true
+		}
+	}
+	return recent
 }
 
 type proxyOperation struct {

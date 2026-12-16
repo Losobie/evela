@@ -417,10 +417,17 @@ func (service *esiService) refreshShips(ctx context.Context) error {
 func (service *esiService) refreshAccounts(ctx context.Context) error {
 	var issues []string
 	for _, account := range service.activeAccounts() {
-		if service.proxy != nil && account.proxyStatus != "active" {
-			account.Ship.Error = "ESI Proxy: " + strings.ReplaceAll(account.proxyStatus, "_", " ")
-			account.Location.Error = account.Ship.Error
-			continue
+		if p := service.proxy; p != nil {
+			if account.proxyStatus != "active" {
+				account.Ship.Error = "ESI Proxy: " + strings.ReplaceAll(account.proxyStatus, "_", " ")
+				account.Location.Error = account.Ship.Error
+				continue
+			}
+			if !p.recentPilots[characterKey(account.Ship.CharacterName)] {
+				account.Ship.Error = proxyIdleStatus
+				account.Location.Error = proxyIdleStatus
+				continue
+			}
 		}
 		if ctx.Err() != nil {
 			issues = append(issues, ctx.Err().Error())

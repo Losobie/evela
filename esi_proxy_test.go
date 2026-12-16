@@ -23,11 +23,12 @@ const proxyTestRequest = `{"registration_code":"private","user_code":"ABCD-1234"
 
 func TestESIProxyRegistrationAndSwitch(t *testing.T) {
 	var empty atomic.Bool
-	var polls atomic.Int32
+	var polls, shipCalls, locationCalls atomic.Int32
 	pilots := []proxyPilot{
 		{ID: 123, Name: "Proxy Pilot", Status: "active", Scopes: esiScopes},
 		{ID: 456, Name: "Offline", Status: "reauthentication_required"},
 		{ID: 789, Name: "No access", Status: "active"},
+		{ID: 900, Name: "Idle Pilot", Status: "active", Scopes: esiScopes},
 	}
 	cachedAt := time.Now().UTC().Truncate(time.Second)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -86,10 +87,12 @@ func TestESIProxyRegistrationAndSwitch(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(pilots)
 		case "GET /esi/characters/123/ship/":
+			shipCalls.Add(1)
 			w.Header().Set("X-ESI-Proxy-Cache", "HIT")
 			w.Header().Set("X-ESI-Proxy-Cached-At", cachedAt.Format(time.RFC3339))
 			fmt.Fprint(w, `{"ship_type_id":42,"ship_item_id":100}`)
 		case "GET /esi/characters/123/location/":
+			locationCalls.Add(1)
 			w.Header().Set("X-ESI-Proxy-Cached-At", cachedAt.Format(time.RFC3339))
 			fmt.Fprint(w, `{"solar_system_id":5,"structure_id":6}`)
 		case "GET /esi/universe/systems/5/":
@@ -116,7 +119,7 @@ func TestESIProxyRegistrationAndSwitch(t *testing.T) {
 	if err = p.connect(ctx, func(value string) { code = value }); err != nil {
 		t.Fatal(err)
 	}
-	if code != "ABCD-1234" || len(p.accounts) != 3 {
+	if code != "ABCD-1234" || len(p.accounts) != 4 {
 		t.Fatal("missing comparison code or initial roster")
 	}
 	service := newESIService(filepath.Join(t.TempDir(), "esi.dat"))
@@ -124,11 +127,28 @@ func TestESIProxyRegistrationAndSwitch(t *testing.T) {
 	if err = service.useProxy(p); err != nil {
 		t.Fatal(err)
 	}
+	if err = service.refreshAccounts(ctx); err != nil || shipCalls.Load() != 0 || locationCalls.Load() != 0 {
+		t.Fatal("proxy polled before any game logs were available", err)
+	}
+	logs := &logSnapshot{Logs: []*parsedLog{
+		{Character: " PROXY PILOT ", EntrySeconds: []int64{cachedAt.Unix()}},
+		{Character: "Idle Pilot", SessionStarted: cachedAt.Add(-time.Hour)},
+		{Character: "Offline", SessionStarted: cachedAt},
+		{Character: "No access", SessionStarted: cachedAt},
+	}}
+	p.recentPilots = recentProxyPilots(logs, cachedAt)
 	if err = service.refreshAccounts(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if p.accounts[123].Ship.TypeName != "Loki" || p.accounts[123].Location.StructureName != "Dock" || p.accounts[456].Ship.Error == "" {
 		t.Fatal("bad proxy observations or status")
+	}
+	if got := characterESIStatus(p.accounts[900].Ship); got != proxyIdleStatus {
+		t.Fatalf("inactive pilot status = %q", got)
+	}
+	p.recentPilots = recentProxyPilots(logs, cachedAt.Add(proxyActivityWindow+time.Second))
+	if err = service.refreshShips(ctx); err != nil || shipCalls.Load() != 1 || locationCalls.Load() != 1 {
+		t.Fatal("expired activity did not pause polling", err)
 	}
 	data, err := os.ReadFile(service.file)
 	if err != nil || strings.Contains(string(data), "esip_test") || strings.Contains(string(data), "direct-refresh") {
@@ -141,8 +161,13 @@ func TestESIProxyRegistrationAndSwitch(t *testing.T) {
 	if loaded.proxy == nil || loaded.proxy.base != base {
 		t.Fatal("proxy settings lost")
 	}
+	logs.Logs = append(logs.Logs, &parsedLog{Character: "Proxy Pilot", SessionStarted: cachedAt.Add(time.Hour)})
+	loaded.proxy.recentPilots = recentProxyPilots(logs, cachedAt.Add(time.Hour))
 	if err = loaded.refreshShips(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if shipCalls.Load() != 2 || locationCalls.Load() != 2 {
+		t.Fatal("new session did not resume both lookups")
 	}
 	if len(loaded.config.ShipHistory[123]) != 1 || loaded.config.ShipHistory[123][0].Observations != 1 || !loaded.config.LocationHistory[123][0].LastSeen.Equal(cachedAt) {
 		t.Fatal("duplicate cached observation")
@@ -269,6 +294,7 @@ func TestESIProxyStaleAndUnauthorized(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.ready = true
+	p.recentPilots = map[string]bool{"pilot": true}
 	p.replaceRoster([]proxyPilot{{ID: 123, Name: "Pilot", Scopes: esiScopes, Status: "active"}})
 	service := newESIService(filepath.Join(t.TempDir(), "esi.dat"))
 	if err = service.useProxy(p); err != nil {
@@ -280,5 +306,33 @@ func TestESIProxyStaleAndUnauthorized(t *testing.T) {
 	}
 	if err = service.refreshShips(ctx); !errors.Is(err, errProxyRevoked) || len(service.config.ProxyTokens) != 0 || len(service.records()) != 0 || service.proxy == nil {
 		t.Fatal("revoked proxy grant mishandled", err)
+	}
+}
+
+func TestProxyBackgroundActivity(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	folder := t.TempDir()
+	write := func(name, pilot string, at time.Time) {
+		t.Helper()
+		data := fmt.Sprintf("Listener: %s\n[ %s ] (notify) Noncombat activity\n", pilot, at.Format(logTimeLayout))
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("active.txt", "Active", now.Add(-proxyActivityWindow))
+	write("archive.txt", "Archived", now.Add(-24*time.Hour))
+	write("future.txt", "Future", now.Add(time.Hour))
+	index := newProxyLogIndex()
+	defer index.close()
+	snapshot, err := index.refresh(context.Background(), []string{folder}, time.Time{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recent := recentProxyPilots(snapshot, now)
+	if len(recent) != 1 || !recent["active"] {
+		t.Fatalf("unexpected recent pilots: %v", recent)
+	}
+	if len(recentProxyPilots(snapshot, now.Add(time.Second))) != 0 {
+		t.Fatal("activity never expired")
 	}
 }

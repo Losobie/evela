@@ -81,6 +81,18 @@ func (ui *analyzerUI) watchESI() {
 	ui.watchESIService(service, ui.openESIBrowser)
 }
 
+// Full log loading pauses in the tray. Reuse the bounded folder scanner there
+// and read only recently written files without updating the analysis view.
+func newProxyLogIndex() *multiLogIndex {
+	return &multiLogIndex{
+		wait: 2 * time.Second,
+		read: func(ctx context.Context, index *logIndex, directory string, cutoff time.Time) (*logSnapshot, error) {
+			index.modifiedSince = time.Now().Add(-proxyActivityWindow)
+			return index.refresh(ctx, directory, cutoff, nil)
+		},
+	}
+}
+
 func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(string) error) {
 	loadErr := service.load()
 	fyne.DoAndWait(func() {
@@ -149,16 +161,46 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 		message = loadErr.Error()
 	}
 	publish(message)
+	var backgroundLogs *multiLogIndex
+	defer func() {
+		if backgroundLogs != nil {
+			backgroundLogs.close()
+		}
+	}()
 	refresh := func(rosterReady bool) {
 		if service.proxy == nil && len(service.config.Accounts) == 0 && len(service.config.ShipHistory) == 0 && len(service.config.LocationHistory) == 0 {
 			publish("No characters connected. Sign in with EVE Online first.")
 			return
 		}
 		refreshCtx, finish := context.WithTimeout(ctx, 25*time.Second)
+		var snapshot *logSnapshot
+		var folders []string
+		var cutoff time.Time
 		fyne.DoAndWait(func() {
+			if service.proxy != nil {
+				snapshot = ui.snapshot
+				if ui.foregroundReady != nil || !ui.auto.Checked || ui.lastLogRefresh.IsZero() {
+					folders, _ = parseLogFolders(ui.path.Text)
+					cutoff = logLoadingCutoff(time.Now(), ui.logLookbackDays)
+				}
+			}
 			ui.cancelESIRefresh = finish
 			ui.setESIStatus("Querying current ships and locations from ESI…")
 		})
+		if len(folders) > 0 {
+			if backgroundLogs == nil {
+				backgroundLogs = newProxyLogIndex()
+			}
+			if recent, err := backgroundLogs.refresh(ctx, folders, cutoff, nil); err == nil {
+				snapshot = recent
+			}
+		} else if backgroundLogs != nil {
+			backgroundLogs.close()
+			backgroundLogs = nil
+		}
+		if service.proxy != nil {
+			service.proxy.recentPilots = recentProxyPilots(snapshot, service.now())
+		}
 		if len(loginResults) > 0 {
 			finish()
 		}

@@ -65,6 +65,9 @@ func characterESIScopes(scopes []string) string {
 }
 
 func characterESIStatus(record shipRecord) string {
+	if record.Error == proxyIdleStatus {
+		return proxyIdleStatus
+	}
 	var issues []string
 	missingOnly := record.Scopes != nil && len(record.Scopes) == 0
 	for _, item := range []struct{ label, message string }{

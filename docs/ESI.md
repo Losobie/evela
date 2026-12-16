@@ -24,6 +24,8 @@ Use **Ship & Location History** to inspect recorded observations. Ship type/clas
 3. Choose **Connect to ESI Proxy**. In the proxy's **Applications** tab, double-click Evela, compare the code with the one shown in Evela, and approve the matching request. Evela requests ship, location and optional structure-name access together. Each character's available scopes appear in the table.
 4. Use **Refresh ESI Proxy** to sync immediately or leave **Refresh every 30 seconds** enabled. Add, remove or reauthorize characters in the proxy. Evela skips stale responses and uses the proxy's cache timestamps for history.
 
+Evela syncs the full proxy roster. It checks ships and locations only for characters whose game logs show a session start or any timestamped entry in the last 15 minutes, including noncombat messages. Idle characters show **Paused · no recent game logs** and resume on the next refresh after new activity. This also applies to manual proxy refreshes. While Evela is in the system tray or automatic log loading is off, it checks recently written files in the configured folders for activity.
+
 Evela saves the approved application token for that proxy URL in the encrypted ESI settings. It uses the proxy for both public and character queries. If the proxy is offline, Evela keeps the grant and retries on refresh. If you revoke Evela in **Applications**, connect again to request approval.
 
 To return to direct sign-in, select **ESI Auth** and choose **Save application configuration**. Switching modes preserves both sets of credentials and shares the observation history. Existing direct sign-ins can resume while their grants remain valid.
