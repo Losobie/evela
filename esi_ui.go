@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,8 @@ import (
 
 type esiAction struct {
 	Kind, ClientID string
+	ProxyURL       string
+	ProxyContext   context.Context
 	CharacterID    int64
 	CallbackPort   int
 	Scopes         []string
@@ -54,7 +57,7 @@ func (ui *analyzerUI) initESI() {
 
 func (ui *analyzerUI) esiContent() fyne.CanvasObject {
 	controls := container.NewBorder(nil, nil, nil, container.NewHBox(ui.shipAuto, widget.NewButton("Ship & Location History", ui.openShipLocationHistory)), container.NewHBox(widget.NewButton("Configure ESI", ui.openESISettings), ui.connect))
-	return container.NewPadded(container.NewBorder(controls, nil, nil, nil, ui.esiTableContent()))
+	return container.NewPadded(container.NewBorder(controls, ui.esiStatus, nil, nil, ui.esiTableContent()))
 }
 
 func (ui *analyzerUI) requestESI(action esiAction) bool {
@@ -81,7 +84,16 @@ func (ui *analyzerUI) watchESI() {
 func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(string) error) {
 	loadErr := service.load()
 	fyne.DoAndWait(func() {
+		ui.setProxyActive(service.proxy != nil)
 		if !ui.esiSettingsDirty {
+			ui.settingESI = true
+			if service.proxy != nil {
+				ui.esiMode.SetSelected(esiProxyMode)
+			}
+			if service.config.ProxyURL != defaultESIProxyURL {
+				ui.proxyURL.SetText(service.config.ProxyURL)
+			}
+			ui.settingESI = false
 			ui.loadESIConfiguration(service.config.ClientID, service.config.CallbackPort)
 		}
 	})
@@ -137,8 +149,8 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 		message = loadErr.Error()
 	}
 	publish(message)
-	refresh := func() {
-		if len(service.config.Accounts) == 0 && len(service.config.ShipHistory) == 0 && len(service.config.LocationHistory) == 0 {
+	refresh := func(rosterReady bool) {
+		if service.proxy == nil && len(service.config.Accounts) == 0 && len(service.config.ShipHistory) == 0 && len(service.config.LocationHistory) == 0 {
 			publish("No characters connected. Sign in with EVE Online first.")
 			return
 		}
@@ -150,7 +162,12 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 		if len(loginResults) > 0 {
 			finish()
 		}
-		err := service.refreshShips(refreshCtx)
+		var err error
+		if rosterReady {
+			err = service.refreshAccounts(refreshCtx)
+		} else {
+			err = service.refreshShips(refreshCtx)
+		}
 		interrupted := refreshCtx.Err() == context.Canceled
 		finish()
 		fyne.DoAndWait(func() { ui.cancelESIRefresh = nil })
@@ -160,16 +177,31 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 		if interrupted {
 			return
 		}
-		message := "Ships and locations updated " + time.Now().UTC().Format("15:04:05") + " · " + strconv.Itoa(len(service.config.Accounts)) + " connected characters."
+		message := "Ships and locations updated " + time.Now().UTC().Format("15:04:05") + " · " + strconv.Itoa(len(service.activeAccounts())) + " connected characters."
+		if service.proxy != nil && len(service.activeAccounts()) == 0 {
+			message = "No characters in ESI Proxy. Add a character in the proxy to start tracking."
+		}
 		if err != nil {
 			reportRuntimeError("Refresh ESI ships and locations", err)
 			message = err.Error()
 		}
 		publish(message)
 	}
-	if len(service.config.Accounts) > 0 || len(service.config.ShipHistory) > 0 || len(service.config.LocationHistory) > 0 {
-		refresh()
+	if service.proxy != nil || len(service.config.Accounts) > 0 || len(service.config.ShipHistory) > 0 || len(service.config.LocationHistory) > 0 {
+		refresh(false)
 	}
+	var proxyResults chan proxyResult
+	defer func() {
+		if proxyResults != nil {
+			cancel()
+			result := <-proxyResults
+			if result.err == nil {
+				if err := service.useProxy(result.proxy); err != nil {
+					fyne.LogError("Save completed ESI Proxy registration", err)
+				}
+			}
+		}
+	}()
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
 	logHistoryDirty := false
@@ -200,7 +232,7 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 			} else {
 				publish("Connected " + result.account.Ship.CharacterName + ".")
 				fyne.DoAndWait(func() { ui.showESILoginStatus("Added character: " + result.account.Ship.CharacterName) })
-				refresh()
+				refresh(false)
 			}
 		case locations := <-ui.logLocationUpdates:
 			if service.config.LogLocations == nil {
@@ -214,15 +246,46 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 			saveLogLocations()
 			enabled := false
 			fyne.DoAndWait(func() { enabled = ui.shipAuto.Checked })
-			if enabled && len(service.config.Accounts) > 0 {
-				refresh()
+			if enabled && proxyResults == nil && (service.proxy != nil || len(service.config.Accounts) > 0) {
+				refresh(false)
 			} else {
 				records := service.records()
 				fyne.Do(func() { ui.applyShipRecords(records) })
 			}
+		case result := <-proxyResults:
+			proxyResults = nil
+			err := result.err
+			if err == nil {
+				err = service.useProxy(result.proxy)
+			}
+			message := "Connected to ESI Proxy. Manage characters in the proxy."
+			if err != nil {
+				message = "ESI Proxy: " + err.Error()
+				if result.proxy != nil {
+					result.proxy.http.CloseIdleConnections()
+				}
+				if errors.Is(result.err, context.Canceled) {
+					message = "ESI Proxy registration cancelled."
+				}
+			}
+			fyne.DoAndWait(func() {
+				ui.setProxyActive(service.proxy != nil)
+				ui.finishProxyRequest(message)
+			})
+			publish(message)
+			if err == nil {
+				refresh(true)
+			}
 		case action := <-ui.esiActions:
 			switch action.Kind {
+			case "proxy":
+				// Keep saving history while the user reviews the request. Only this
+				// worker adopts the completed client and writes the encrypted settings.
+				token := service.config.ProxyTokens[action.ProxyURL]
+				proxyResults = make(chan proxyResult, 1)
+				go ui.connectESIProxy(ctx, action, token, proxyResults)
 			case "configure":
+				wasProxy := service.proxy != nil
 				if err := service.configure(action.ClientID, action.CallbackPort); err != nil {
 					reportRuntimeError("Save ESI configuration", err)
 					publish(err.Error())
@@ -233,10 +296,20 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 					})
 					continue
 				}
-				publish("ESI configuration saved. Register " + esiCallbackURL(service.config.CallbackPort) + " in your EVE application.")
+				fyne.DoAndWait(func() {
+					ui.setProxyActive(false)
+					ui.proxyStatus.SetText("")
+				})
+				publish("ESI Auth configuration saved.")
+				if wasProxy {
+					refresh(false)
+				}
 			case "refresh":
-				refresh()
+				refresh(false)
 			case "disconnect":
+				if service.proxy != nil {
+					continue
+				}
 				account := service.config.Accounts[action.CharacterID]
 				delete(service.config.Accounts, action.CharacterID)
 				if err := service.save(); err != nil {
@@ -251,6 +324,25 @@ func (ui *analyzerUI) watchESIService(service *esiService, openBrowser func(stri
 			}
 		}
 	}
+}
+
+type proxyResult struct {
+	proxy *esiProxy
+	err   error
+}
+
+func (ui *analyzerUI) connectESIProxy(ctx context.Context, action esiAction, token string, results chan<- proxyResult) {
+	requestCtx, stop := context.WithCancel(action.ProxyContext)
+	defer stop()
+	unlink := context.AfterFunc(ctx, stop)
+	defer unlink()
+	p, err := newESIProxy(action.ProxyURL, token)
+	if err == nil {
+		err = p.connect(requestCtx, func(code string) {
+			fyne.DoAndWait(func() { ui.showProxyCode(code) })
+		})
+	}
+	results <- proxyResult{p, err}
 }
 
 func (ui *analyzerUI) applyShipRecords(records []shipRecord) {

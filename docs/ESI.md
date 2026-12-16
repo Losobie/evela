@@ -6,7 +6,7 @@ ESI is optional. Evela can analyze local logs without a connection; sign in to r
 
 ## Connect characters
 
-1. Open **ESI & ships**. **Configure ESI** opens the application form directly, with default Client ID and callback values as grey placeholders. Leave the fields blank to use those defaults, or type your own values.
+1. Open **ESI & ships**. In **Configure ESI**, select **ESI Auth** for direct EVE sign-in. The default Client ID and callback appear as grey placeholders. Leave the fields blank to use those defaults, or type your own values.
 2. Choose **Sign in with EVE Online** to open the scope-selection dialog.
 3. Select ship access, location access and/or structure-name access, then choose **Add character**. All three scopes are selected initially and can be unchecked, including signing in without data scopes. Only the checked scopes are requested, and the EVE application registration must allow them.
 4. Authorize a character in the browser. The dialog stays open and displays **Added character:** followed by the character's name after the connection is accepted. Use **Add character** again for another character, or close the dialog when finished. Log characters match by name, ignoring capitalization. Enable **Refresh every 30 seconds** on the right to poll the granted data access automatically. A successful sign-in also refreshes once immediately.
@@ -17,11 +17,22 @@ The table's **Scopes** column, immediately before **ESI Status**, lists granted 
 
 Use **Ship & Location History** to inspect recorded observations. Ship type/class and system filters use history at the event timestamp, not the character's present ship or location. Evela cannot recover ship observations from before tracking began. See [history timing and attribution](DATA.md#ship-and-location-history) for coverage rules.
 
+## Use EVE ESI Proxy
+
+1. Start EVE ESI Proxy and add your characters there.
+2. In **ESI & ships → Configure ESI**, select **ESI Proxy**. Leave the address blank for `http://localhost:8088/esi-proxy` or enter the proxy's HTTP base URL on `localhost` or `127.0.0.1` with its port. Evela appends the API paths.
+3. Choose **Connect to ESI Proxy**. In the proxy's **Applications** tab, double-click Evela, compare the code with the one shown in Evela, and approve the matching request. Evela requests ship, location and optional structure-name access together. Each character's available scopes appear in the table.
+4. Use **Refresh ESI Proxy** to sync immediately or leave **Refresh every 30 seconds** enabled. Add, remove or reauthorize characters in the proxy. Evela skips stale responses and uses the proxy's cache timestamps for history.
+
+Evela saves the approved application token for that proxy URL in the encrypted ESI settings. It uses the proxy for both public and character queries. If the proxy is offline, Evela keeps the grant and retries on refresh. If you revoke Evela in **Applications**, connect again to request approval.
+
+To return to direct sign-in, select **ESI Auth** and choose **Save application configuration**. Switching modes preserves both sets of credentials and shares the observation history. Existing direct sign-ins can resume while their grants remain valid.
+
 ## Use your own EVE application
 
 Sign-in uses a public native/desktop application with OAuth PKCE. No client secret is needed or stored.
 
-1. Open [EVE developer applications](https://developers.eveonline.com/applications), also linked from the Application tab.
+1. Open [EVE developer applications](https://developers.eveonline.com/applications), also linked from **ESI Auth**.
 2. Configure a native/desktop application with the scopes you intend to select: `esi-location.read_ship_type.v1` for ship tracking, `esi-location.read_location.v1` for location tracking, and `esi-universe.read_structures.v1` for player-owned structure names.
 3. Register the exact callback URL displayed by Evela. The default is `http://localhost:8080/callback`.
 4. Enter the application's public **Client ID** and the full **Callback** URL, then choose **Save application configuration**. Clearing either field restores its default.
@@ -42,13 +53,13 @@ The ESI table shows ship types and resolves NPC station names publicly. Player-o
 - **ESI is unavailable or rate-limited:** log analysis continues. Check the ESI status/details and retry later; recorded history is retained.
 - **A hull, class or system name is missing:** confirmed IDs remain recorded, and refresh retries public name lookups, including for disconnected characters.
 
-Access tokens renew automatically, including rotating refresh tokens. An HTTP 401 triggers one renewal/retry; ESI rate limits pause further requests. Ship and location queries succeed independently, so failure of one does not discard the other. Public type, group and system names are cached for the session.
+In **ESI Auth** mode, access tokens renew automatically, including rotating refresh tokens. An HTTP 401 triggers one renewal/retry; ESI rate limits pause further requests. Ship and location queries succeed independently, so failure of one does not discard the other. Public type, group and system names are cached for the session.
 
 ## Stored data and access
 
 On Windows, settings, tokens and ship/location history are stored atomically in `%APPDATA%\Evela\esi.dat`, encrypted with Windows DPAPI for the current user. Token values are not displayed in the UI. Persistent ESI connections currently require Windows.
 
-Right-click a character cell and choose **Disconnect** to remove its local saved sign-in while retaining history. To revoke server-side authorization too, revoke the application's grant in EVE account management. There is no automatic history expiry.
+In **ESI Auth** mode, right-click a character cell and choose **Disconnect** to remove its local saved sign-in while retaining history. To revoke server-side authorization too, revoke the application's grant in EVE account management. There is no automatic history expiry.
 
 The callback listener binds only to IPv4 loopback (`127.0.0.1`) on the configured port and advertises `http://localhost:<port>/callback`. Sign-in validates OAuth state and PKCE. Access tokens are checked against EVE's published RSA/ECDSA keys, issuer, audience, expiry and character identity. Sign-in also verifies that the selected scopes were granted. Queries send access tokens and character IDs to CCP; Evela does not upload combat logs.
 

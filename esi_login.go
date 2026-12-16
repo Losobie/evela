@@ -26,7 +26,7 @@ type esiLoginResult struct {
 func (ui *analyzerUI) initESILoginScopes() {
 	ui.loginStatus = widget.NewLabel("")
 	ui.loginStatus.Truncation = fyne.TextTruncateEllipsis
-	for _, scope := range []string{shipScope, locationScope, structureScope} {
+	for _, scope := range esiScopes {
 		check := widget.NewCheck(scope, nil)
 		check.SetChecked(true)
 		ui.loginScopeChecks = append(ui.loginScopeChecks, check)

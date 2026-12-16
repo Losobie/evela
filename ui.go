@@ -95,6 +95,12 @@ type analyzerUI struct {
 	loginStatus                       *widget.Label
 	esiLoginDialog                    *popupWindow
 	esiApplication                    fyne.CanvasObject
+	esiMode                           *widget.RadioGroup
+	proxyURL                          *widget.Entry
+	proxyStatus                       *widget.Label
+	saveESI, cancelProxy              *widget.Button
+	cancelProxyRequest                context.CancelFunc
+	proxyActive                       bool
 	esiActions                        chan esiAction
 	esiLogins                         chan esiLoginRequest
 	cancelESILogin                    context.CancelFunc

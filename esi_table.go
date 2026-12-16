@@ -27,6 +27,9 @@ func (ui *analyzerUI) initESITable() {
 	ui.esiConnections.StickyRowCount = 1
 	ui.esiConnections.StickyColumnCount = 1
 	ui.esiConnections.onSecondary = func(id widget.TableCellID, position fyne.Position) {
+		if ui.proxyActive {
+			return
+		} // Characters are managed by the proxy.
 		record := ui.ships[characterKey(ui.esiRows[id.Row-1][0])]
 		menu := fyne.NewMenu("", fyne.NewMenuItem("Disconnect", func() {
 			ui.requestESI(esiAction{Kind: "disconnect", CharacterID: record.CharacterID})

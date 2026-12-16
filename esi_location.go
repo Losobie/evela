@@ -29,7 +29,7 @@ type locationRecord struct {
 func (service *esiService) refreshLocation(ctx context.Context, account *esiAccount) error {
 	// Legacy saved tokens predate stored scopes. Validate them once to discover
 	// existing grants without requiring another sign-in if location was granted.
-	if account.Token.Scopes == nil && ctx.Err() == nil {
+	if service.proxy == nil && account.Token.Scopes == nil && ctx.Err() == nil {
 		identity, err := service.validateToken(ctx, account.Token.AccessToken)
 		if err == nil && identity.ID == account.Ship.CharacterID {
 			account.Token.Scopes = identity.Scopes
@@ -41,7 +41,7 @@ func (service *esiService) refreshLocation(ctx context.Context, account *esiAcco
 		return nil // Existing ship-only connections remain usable.
 	}
 	now := time.Now()
-	if account.Token.ExpiresAt.Before(now.Add(time.Minute)) && (account.Token.RefreshToken != "" || !account.Token.ExpiresAt.After(now)) {
+	if service.proxy == nil && account.Token.ExpiresAt.Before(now.Add(time.Minute)) && (account.Token.RefreshToken != "" || !account.Token.ExpiresAt.After(now)) {
 		if err := service.renew(ctx, account); err != nil {
 			return fmt.Errorf("Location: %w", err)
 		}
@@ -56,14 +56,8 @@ func (service *esiService) refreshLocation(ctx context.Context, account *esiAcco
 		StationID   int64 `json:"station_id"`
 		StructureID int64 `json:"structure_id"`
 	}
-	endpoint := fmt.Sprintf("%s/characters/%d/location/", service.baseURL, account.Ship.CharacterID)
-	err := service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, &response)
+	at, err := service.getESI(ctx, fmt.Sprintf("/characters/%d/location/", account.Ship.CharacterID), account, &response)
 	var status *httpStatusError
-	if errors.As(err, &status) && status.Status == http.StatusUnauthorized {
-		if err = service.renew(ctx, account); err == nil {
-			err = service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, &response)
-		}
-	}
 	if err != nil {
 		if errors.As(err, &status) && status.Status == http.StatusForbidden {
 			return fmt.Errorf("location access denied; enable %s and sign in again", locationScope)
@@ -74,7 +68,7 @@ func (service *esiService) refreshLocation(ctx context.Context, account *esiAcco
 		return fmt.Errorf("ESI did not return a solar system")
 	}
 	location := locationRecord{CharacterID: account.Ship.CharacterID, CharacterName: account.Ship.CharacterName,
-		SystemID: response.SystemID, StationID: response.StationID, StructureID: response.StructureID, CheckedAt: service.now().UTC()}
+		SystemID: response.SystemID, StationID: response.StationID, StructureID: response.StructureID, CheckedAt: at}
 	continuous := account.Location.Error == "" && !account.Location.CheckedAt.IsZero()
 	// A public name lookup failure never invalidates a confirmed system ID.
 	location.SystemName, err = service.lookupSystemName(ctx, location.SystemID)
@@ -103,7 +97,7 @@ func (service *esiService) lookupSystemName(ctx context.Context, id int64) (stri
 	var system struct {
 		Name string `json:"name"`
 	}
-	if err := service.requestJSON(ctx, http.MethodGet, fmt.Sprintf("%s/universe/systems/%d/?language=en", service.baseURL, id), "", nil, &system); err != nil {
+	if _, err := service.getESI(ctx, fmt.Sprintf("/universe/systems/%d/?language=en", id), nil, &system); err != nil {
 		return "", fmt.Errorf("Look up system: %w", err)
 	}
 	if strings.TrimSpace(system.Name) == "" {
@@ -118,7 +112,7 @@ func (service *esiService) lookupSystemName(ctx context.Context, id int64) (stri
 
 func (service *esiService) refreshLocationHistoryMetadata(ctx context.Context) error {
 	attempted := map[int64]bool{}
-	for _, account := range service.config.Accounts {
+	for _, account := range service.activeAccounts() {
 		if account.Location.NameError != "" {
 			attempted[account.Location.SystemID] = true
 		}

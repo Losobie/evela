@@ -25,7 +25,7 @@ func (service *esiService) lookupStationName(ctx context.Context, id int64) (str
 	var station struct {
 		Name string `json:"name"`
 	}
-	if err := service.requestJSON(ctx, http.MethodGet, fmt.Sprintf("%s/universe/stations/%d/", service.baseURL, id), "", nil, &station); err != nil {
+	if _, err := service.getESI(ctx, fmt.Sprintf("/universe/stations/%d/", id), nil, &station); err != nil {
 		return "", fmt.Errorf("Look up station: %w", err)
 	}
 	if strings.TrimSpace(station.Name) == "" {
@@ -49,14 +49,8 @@ func (service *esiService) lookupStructureName(ctx context.Context, account *esi
 	var structure struct {
 		Name string `json:"name"`
 	}
-	endpoint := fmt.Sprintf("%s/universe/structures/%d/", service.baseURL, id)
-	err := service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, &structure)
+	_, err := service.getESI(ctx, fmt.Sprintf("/universe/structures/%d/", id), account, &structure)
 	var status *httpStatusError
-	if errors.As(err, &status) && status.Status == http.StatusUnauthorized {
-		if err = service.renew(ctx, account); err == nil {
-			err = service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, &structure)
-		}
-	}
 	if err != nil {
 		if errors.As(err, &status) && status.Status == http.StatusForbidden {
 			return "", fmt.Errorf("Structure name unavailable: this character needs docking access and structure read permission")

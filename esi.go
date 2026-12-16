@@ -20,6 +20,10 @@ import (
 const shipScope = "esi-location.read_ship_type.v1"
 const locationScope = "esi-location.read_location.v1"
 const structureScope = "esi-universe.read_structures.v1"
+
+var esiScopes = []string{shipScope, locationScope, structureScope}
+
+const esiUserAgent = "Evela/1.0 (EVE Online desktop damage analyzer)"
 const shipScopeMissing = "Ship tracking disabled: select " + shipScope + " and sign in again"
 const locationScopeMissing = "Location tracking disabled: select " + locationScope + " and sign in again"
 const structureScopeMissing = "Structure name unavailable: select " + structureScope + " when signing in"
@@ -80,11 +84,15 @@ type esiToken struct {
 	Scopes       []string  `json:"scopes"`
 }
 type esiAccount struct {
-	Ship     shipRecord
-	Location locationRecord
-	Token    esiToken
+	proxyStatus string
+	Ship        shipRecord
+	Location    locationRecord
+	Token       esiToken
 }
 type esiConfig struct {
+	UseProxy        bool              `json:",omitempty"`
+	ProxyURL        string            `json:",omitempty"`
+	ProxyTokens     map[string]string `json:",omitempty"`
 	ClientID        string
 	CallbackPort    int
 	Accounts        map[int64]*esiAccount
@@ -95,6 +103,7 @@ type esiConfig struct {
 
 // The ESI worker owns this service. UI snapshots contain ship data only.
 type esiService struct {
+	proxy                 *esiProxy
 	config                esiConfig
 	file                  string
 	http                  *http.Client
@@ -143,6 +152,13 @@ func (service *esiService) load() error {
 	}
 	if _, err := parseCallbackPort(strconv.Itoa(config.CallbackPort)); err != nil {
 		return fmt.Errorf("read ESI settings: %w", err)
+	}
+	if config.UseProxy {
+		proxy, err := newESIProxy(config.ProxyURL, config.ProxyTokens[config.ProxyURL])
+		if err != nil {
+			return err
+		}
+		service.proxy = proxy
 	}
 	service.config = config
 	if service.config.Accounts == nil {
@@ -193,9 +209,16 @@ func (service *esiService) save() error {
 	return os.Rename(temp.Name(), service.file)
 }
 
+func (service *esiService) activeAccounts() map[int64]*esiAccount {
+	if service.proxy != nil {
+		return service.proxy.accounts
+	}
+	return service.config.Accounts
+}
+
 func (service *esiService) records() []shipRecord {
 	var records []shipRecord
-	for _, account := range service.config.Accounts {
+	for _, account := range service.activeAccounts() {
 		record := account.Ship
 		record.Location = account.Location
 		record.Scopes = slices.Clone(account.Token.Scopes)
@@ -213,9 +236,15 @@ func (service *esiService) configure(clientID string, port int) error {
 	}
 	previous := service.config
 	service.config.ClientID, service.config.CallbackPort = clientID, port
+	service.config.UseProxy = false
 	if err := service.save(); err != nil {
 		service.config = previous
 		return fmt.Errorf("save ESI settings: %w", err)
+	}
+	if service.proxy != nil {
+		service.proxy.http.CloseIdleConnections()
+		service.proxy = nil
+		service.structureNames = nil
 	}
 	return nil
 }
@@ -296,9 +325,9 @@ func (service *esiService) requestJSON(ctx context.Context, method, endpoint, be
 	if err != nil {
 		return err
 	}
-	request.Header.Set("User-Agent", "Evela/1.0 (EVE Online desktop damage analyzer)")
+	request.Header.Set("User-Agent", esiUserAgent)
 	request.Header.Set("Accept", "application/json")
-	request.Header.Set("X-Compatibility-Date", "2026-10-16")
+	request.Header.Set("X-Compatibility-Date", esiCompatibilityDate)
 	if form != nil {
 		request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
@@ -310,18 +339,8 @@ func (service *esiService) requestJSON(ctx context.Context, method, endpoint, be
 		return err
 	}
 	defer response.Body.Close()
-	if strings.HasPrefix(endpoint, service.baseURL+"/") {
-		if response.StatusCode == 420 || response.StatusCode == 429 || response.Header.Get("X-Esi-Error-Limit-Remain") == "0" {
-			delay := 60 * time.Second
-			if seconds, e := strconv.Atoi(response.Header.Get("Retry-After")); e == nil && seconds > 0 {
-				delay = time.Duration(seconds) * time.Second
-			} else if at, e := http.ParseTime(response.Header.Get("Retry-After")); e == nil && at.After(time.Now()) {
-				delay = time.Until(at)
-			} else if seconds, e := strconv.Atoi(response.Header.Get("X-Esi-Error-Limit-Reset")); e == nil && seconds > 0 {
-				delay = time.Duration(seconds) * time.Second
-			}
-			service.backoffUntil = time.Now().Add(delay)
-		}
+	if strings.HasPrefix(endpoint, service.baseURL+"/") && esiRateLimited(response) {
+		service.backoffUntil = esiRetryTime(response.Header)
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return &httpStatusError{response.StatusCode}
@@ -329,9 +348,80 @@ func (service *esiService) requestJSON(ctx context.Context, method, endpoint, be
 	return json.NewDecoder(io.LimitReader(response.Body, 2*1024*1024)).Decode(result)
 }
 
+func esiRateLimited(response *http.Response) bool {
+	return response.StatusCode == 420 || response.StatusCode == 429 || response.Header.Get("X-Esi-Error-Limit-Remain") == "0"
+}
+
+func esiRetryTime(header http.Header) time.Time {
+	if seconds, err := strconv.Atoi(header.Get("Retry-After")); err == nil && seconds > 0 {
+		return time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	if at, err := http.ParseTime(header.Get("Retry-After")); err == nil && at.After(time.Now()) {
+		return at
+	}
+	if seconds, err := strconv.Atoi(header.Get("X-Esi-Error-Limit-Reset")); err == nil && seconds > 0 {
+		return time.Now().Add(time.Duration(seconds) * time.Second)
+	}
+	return time.Now().Add(time.Minute)
+}
+
+// A nil account selects a public operation. Only direct ESI can renew EVE tokens.
+func (service *esiService) getESI(ctx context.Context, route string, account *esiAccount, result any) (time.Time, error) {
+	if p := service.proxy; p != nil {
+		if p.token == "" {
+			return time.Time{}, errProxyRevoked
+		}
+		var id int64
+		if account != nil {
+			id = account.Ship.CharacterID
+		}
+		at, err := p.call(ctx, http.MethodGet, "/esi"+route, nil, id, result)
+		if at.IsZero() {
+			at = service.now()
+		}
+		return at.UTC(), err
+	}
+	endpoint := service.baseURL + route
+	var token string
+	if account != nil {
+		token = account.Token.AccessToken
+	}
+	err := service.requestJSON(ctx, http.MethodGet, endpoint, token, nil, result)
+	var status *httpStatusError
+	if account != nil && errors.As(err, &status) && status.Status == http.StatusUnauthorized {
+		if err = service.renew(ctx, account); err == nil {
+			err = service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, result)
+		}
+	}
+	return service.now().UTC(), err
+}
+
 func (service *esiService) refreshShips(ctx context.Context) error {
+	if p := service.proxy; p != nil {
+		if err := p.syncRoster(ctx); err != nil {
+			for _, account := range p.accounts {
+				account.Ship.Error = "ESI Proxy offline"
+				account.Location.Error = account.Ship.Error
+			}
+			if errors.Is(err, errProxyRevoked) {
+				delete(service.config.ProxyTokens, p.base)
+				p.accounts = nil
+				return errors.Join(err, service.save())
+			}
+			return fmt.Errorf("ESI Proxy: %w", err)
+		}
+	}
+	return service.refreshAccounts(ctx)
+}
+
+func (service *esiService) refreshAccounts(ctx context.Context) error {
 	var issues []string
-	for _, account := range service.config.Accounts {
+	for _, account := range service.activeAccounts() {
+		if service.proxy != nil && account.proxyStatus != "active" {
+			account.Ship.Error = "ESI Proxy: " + strings.ReplaceAll(account.proxyStatus, "_", " ")
+			account.Location.Error = account.Ship.Error
+			continue
+		}
 		if ctx.Err() != nil {
 			issues = append(issues, ctx.Err().Error())
 			break
@@ -367,6 +457,11 @@ func (service *esiService) refreshShips(ctx context.Context) error {
 	if err := service.refreshLocationHistoryMetadata(ctx); err != nil {
 		issues = append(issues, err.Error())
 	}
+	if p := service.proxy; p != nil && p.token == "" {
+		delete(service.config.ProxyTokens, p.base)
+		p.accounts = nil
+		issues = append([]string{errProxyRevoked.Error()}, issues...)
+	}
 	// Save even after failures: a refresh token may have rotated successfully
 	// before the subsequent ship request failed.
 	if err := service.save(); err != nil {
@@ -383,7 +478,7 @@ func (service *esiService) refreshShips(ctx context.Context) error {
 
 func (service *esiService) refreshShip(ctx context.Context, account *esiAccount) error {
 	now := time.Now()
-	if account.Token.ExpiresAt.Before(now.Add(time.Minute)) && (account.Token.RefreshToken != "" || !account.Token.ExpiresAt.After(now)) {
+	if service.proxy == nil && account.Token.ExpiresAt.Before(now.Add(time.Minute)) && (account.Token.RefreshToken != "" || !account.Token.ExpiresAt.After(now)) {
 		if err := service.renew(ctx, account); err != nil {
 			return err
 		}
@@ -398,14 +493,7 @@ func (service *esiService) refreshShip(ctx context.Context, account *esiAccount)
 		Name   string `json:"ship_name"`
 		ShipID int64  `json:"ship_item_id"`
 	}
-	endpoint := fmt.Sprintf("%s/characters/%d/ship/", service.baseURL, account.Ship.CharacterID)
-	err := service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, &response)
-	var status *httpStatusError
-	if errors.As(err, &status) && status.Status == http.StatusUnauthorized {
-		if err = service.renew(ctx, account); err == nil {
-			err = service.requestJSON(ctx, http.MethodGet, endpoint, account.Token.AccessToken, nil, &response)
-		}
-	}
+	at, err := service.getESI(ctx, fmt.Sprintf("/characters/%d/ship/", account.Ship.CharacterID), account, &response)
 	if err != nil {
 		return err
 	}
@@ -413,7 +501,7 @@ func (service *esiService) refreshShip(ctx context.Context, account *esiAccount)
 		return fmt.Errorf("ESI did not return a ship type")
 	}
 	ship := shipRecord{CharacterID: account.Ship.CharacterID, CharacterName: account.Ship.CharacterName,
-		ShipID: response.ShipID, TypeID: response.TypeID, ShipName: response.Name, CheckedAt: service.now().UTC()}
+		ShipID: response.ShipID, TypeID: response.TypeID, ShipName: response.Name, CheckedAt: at}
 	continuous := account.Ship.Error == "" && !account.Ship.CheckedAt.IsZero()
 	// The private endpoint already supplied a valid observation. Keep it even
 	// if the public hull-name lookup fails; the type ID still supports correlation.
@@ -435,7 +523,7 @@ func (service *esiService) refreshShip(ctx context.Context, account *esiAccount)
 func (service *esiService) lookupShipType(ctx context.Context, typeID int64) (shipTypeInfo, error) {
 	hull := service.shipTypes[typeID]
 	if hull.Name == "" {
-		if err := service.requestJSON(ctx, http.MethodGet, fmt.Sprintf("%s/universe/types/%d/?language=en", service.baseURL, typeID), "", nil, &hull); err != nil {
+		if _, err := service.getESI(ctx, fmt.Sprintf("/universe/types/%d/?language=en", typeID), nil, &hull); err != nil {
 			return hull, err
 		}
 		if hull.Name == "" {
@@ -456,7 +544,7 @@ func (service *esiService) lookupShipClass(ctx context.Context, groupID int64) (
 	var group struct {
 		Name string `json:"name"`
 	}
-	if err := service.requestJSON(ctx, http.MethodGet, fmt.Sprintf("%s/universe/groups/%d/?language=en", service.baseURL, groupID), "", nil, &group); err != nil {
+	if _, err := service.getESI(ctx, fmt.Sprintf("/universe/groups/%d/?language=en", groupID), nil, &group); err != nil {
 		return "", fmt.Errorf("Look up ship class: %w", err)
 	}
 	if strings.TrimSpace(group.Name) == "" {
@@ -475,7 +563,7 @@ func (service *esiService) refreshShipHistoryMetadata(ctx context.Context) error
 	}
 	resolved := map[int64]metadata{}
 	attempted := map[int64]bool{}
-	for _, account := range service.config.Accounts {
+	for _, account := range service.activeAccounts() {
 		if account.Ship.ClassError != "" {
 			attempted[account.Ship.TypeID] = true
 		}
