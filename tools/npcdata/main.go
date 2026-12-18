@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 
 	"evela/internal/sde"
 )
@@ -76,11 +77,30 @@ func generate(path, output string) error {
 	}); err != nil {
 		return err
 	}
+	// Combat logs use "Blood Raiders <hull>" for diamond ships. The SDE
+	// shares names like "♦ Apocalypse" across factions, so check the livery.
+	bloodRaiderGraphics := map[int]bool{}
+	if err := archive.Read("graphics.jsonl", func(line []byte) error {
+		var graphic struct {
+			ID      int    `json:"_key"`
+			Faction string `json:"sofFactionName"`
+		}
+		if err := json.Unmarshal(line, &graphic); err != nil {
+			return err
+		}
+		if graphic.Faction == "bloodraider" {
+			bloodRaiderGraphics[graphic.ID] = true
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	if err := archive.Read("types.jsonl", func(line []byte) error {
 		var record struct {
-			ID    int               `json:"_key"`
-			Group int               `json:"groupID"`
-			Name  map[string]string `json:"name"`
+			ID      int               `json:"_key"`
+			Group   int               `json:"groupID"`
+			Graphic int               `json:"graphicID"`
+			Name    map[string]string `json:"name"`
 		}
 		if err := json.Unmarshal(line, &record); err != nil {
 			return err
@@ -94,6 +114,12 @@ func generate(path, output string) error {
 			if name != "" && !seen[name] {
 				item.Names = append(item.Names, name)
 				seen[name] = true
+			}
+		}
+		if hull, ok := strings.CutPrefix(record.Name["en"], "♦ "); ok && bloodRaiderGraphics[record.Graphic] {
+			alias := "Blood Raiders " + hull
+			if !seen[alias] {
+				item.Names = append(item.Names, alias)
 			}
 		}
 		sort.Strings(item.Names)

@@ -59,7 +59,9 @@ Explicit logged target types take priority. Without one, an exact case-insensiti
 
 ### NPC identification
 
-NPC names match the embedded CCP Entity catalog exactly, ignoring capitalization and surrounding whitespace, after weapon/quality suffix removal. Player corporation/hull suffixes are handled first. NPC Types are CCP groups, such as Sentry Gun or Irregular Frigate, rather than guesses based on words in a name.
+NPC names match the embedded CCP Entity catalog exactly, ignoring capitalization and surrounding whitespace, after weapon/quality suffix removal. Player corporation/hull suffixes are handled first. The catalog includes combat log aliases such as **Blood Raiders Apocalypse** for diamond ships with Blood Raider graphics. NPC Types are CCP groups, such as Sentry Gun or Irregular Frigate.
+
+Incoming **Attacker** groups recognized NPCs by name alongside player ships and structures. **NPC** shows only NPC names and **NPC Type** groups them by their CCP group.
 
 When multiple types share a display name, only IDs common to all candidates resolve; conflicting groups appear as **Ambiguous NPC type**. Players and unmatched names appear under **Other / unresolved**. Catalog matching works offline; a new NPC introduced after the bundled snapshot may remain unresolved. Snapshot provenance and regeneration are in the [developer guide](DEVELOPMENT.md#embedded-game-catalogs).
 

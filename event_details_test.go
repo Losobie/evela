@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -47,6 +48,39 @@ func TestCustomsOfficeLogisticsTargetMetadata(t *testing.T) {
 	ui.setScopeFilter(graphOutgoingLogistics, filterTargetType, "name:Customs Office", true)
 	if len(ui.outgoingLogistics.data.Series) != 1 || ui.outgoingLogistics.data.Series[0].Hits[0].Damage != 472 {
 		t.Fatal("customs office target type filter did not retain the repair")
+	}
+}
+
+func TestBloodRaidersSameSecondHits(t *testing.T) {
+	const attacker = "Blood Raiders Apocalypse"
+	log, err := parseLog(strings.NewReader(
+		"[ 2026.10.19 02:00:00 ] (combat) 650 from Blood Raiders Apocalypse - Glances Off\n" +
+			"[ 2026.10.19 02:00:00 ] (combat) 594 from Blood Raiders Apocalypse - Grazes\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(log.Events) != 2 || len(log.Hits) != 2 || len(log.Sources) != 1 {
+		t.Fatalf("expected two hits from one attacker: %+v", log)
+	}
+	viewer := &eventsViewer{}
+	for i, want := range []struct {
+		amount   float64
+		strength string
+	}{{650, "Glances Off"}, {594, "Grazes"}} {
+		hit := log.Hits[i]
+		text := viewer.eventDetails(eventRow{logEvent: log.Events[i]})
+		if hit.Amount != want.amount || hit.WeaponStrength != want.strength ||
+			!strings.Contains(text, fmt.Sprintf("Amount: %.0f\nWeapon strength: %s\n", want.amount, want.strength)) {
+			t.Errorf("hit %+v, details %s", hit, text)
+		}
+		if !strings.Contains(text, "Attacker: "+attacker+"\nAttacker NPC: true\nAttacker group ID: 1814") {
+			t.Errorf("incorrect attacker details: %s", text)
+		}
+	}
+	for mode, want := range map[string]string{incomingByAttacker: attacker, incomingByNPC: attacker, incomingByNPCType: "♦ Battleship"} {
+		if got := incomingSourceGroup(log.Sources[0], mode).Label; got != want {
+			t.Errorf("%s = %q, want %q", mode, got, want)
+		}
 	}
 }
 

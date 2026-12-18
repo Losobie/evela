@@ -34,6 +34,10 @@ func TestNPCSourceResolution(t *testing.T) {
 	}{
 		{"Guristas Blackbird - Guristas Inferno Heavy Missile - Hits", "Guristas Blackbird", true, 76045, 1568},
 		{"Amarr Sentry Gun - Glances Off", "Amarr Sentry Gun", true, 1194, 99},
+		{"Blood Raiders Apocalypse - Grazes", "Blood Raiders Apocalypse", true, 0, 1814},
+		{"blood raiders punisher - Laser - Hits", "blood raiders punisher", true, 43596, 1803},
+		{"Blood Raiders Apocalypse[C](Raven) - Hits", "Blood Raiders Apocalypse[C](Raven)", false, 0, 0},
+		{"Blood Raiders Apocalypse Annex - Hits", "Blood Raiders Apocalypse Annex", false, 0, 0},
 		{"Sansha's Lord - Mjolnir Cruise Missile - Hits", "Sansha's Lord", true, 11913, 565},
 		{"  amarr sentry gun - Hits", "amarr sentry gun", true, 1194, 99},
 		{"アマーセントリーガン - Hits", "アマーセントリーガン", true, 1194, 99},

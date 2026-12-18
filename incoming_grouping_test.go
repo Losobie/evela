@@ -72,7 +72,7 @@ func TestIncomingGroupingModesAreIndependentAndPreserveDamage(t *testing.T) {
 	}{
 		{incomingByCharacter, map[string]float64{"Pilot A": 270, "Pilot B": 30}},
 		{incomingByCharacterGroup, map[string]float64{"Fleet": 300, "Scouts": 270}},
-		{incomingByAttacker, map[string]float64{"Alpha[ONE](Raven)": 30, "Alpha[ONE](Drake)": 30, "Bravo[TWO](Raven)": 40, "Other / unresolved": 200}},
+		{incomingByAttacker, map[string]float64{"Alpha[ONE](Raven)": 30, "Alpha[ONE](Drake)": 30, "Bravo[TWO](Raven)": 40, "Amarr Sentry Gun": 70, "Guristas Blackbird": 60, "Other / unresolved": 70}},
 		{incomingByShip, map[string]float64{"Raven": 70, "Drake": 30, "Other / unresolved": 200}},
 		{incomingByNPC, map[string]float64{"Amarr Sentry Gun": 70, "Guristas Blackbird": 60, "Other / unresolved": 170}},
 		{incomingByNPCType, map[string]float64{"Sentry Gun": 70, "Irregular Frigate": 60, "Other / unresolved": 170}},
@@ -97,7 +97,7 @@ func TestIncomingSourceGroupingFiltersAverageAndRangeHistory(t *testing.T) {
 	ui, start := newIncomingGroupingTestUI(t)
 	chooseGraphMenuItem(t, ui.incomingGroupingMenu(), incomingByAttacker)
 	chooseGraphMenuItem(t, ui.graphOptionsMenu(), "10-second DPS average")
-	if got := incomingRates(ui, 0); !reflect.DeepEqual(got, map[string]float64{"Alpha[ONE](Raven)": 13, "Alpha[ONE](Drake)": 3, "Bravo[TWO](Raven)": 4, "Other / unresolved": 20}) {
+	if got := incomingRates(ui, 0); !reflect.DeepEqual(got, map[string]float64{"Alpha[ONE](Raven)": 13, "Alpha[ONE](Drake)": 3, "Bravo[TWO](Raven)": 4, "Amarr Sentry Gun": 7, "Guristas Blackbird": 6, "Other / unresolved": 7}) {
 		t.Fatalf("averaging lost event attribution/lookback: %v", got)
 	}
 	ui.applyGraphRange(start, start.Add(6*time.Second))
@@ -107,7 +107,7 @@ func TestIncomingSourceGroupingFiltersAverageAndRangeHistory(t *testing.T) {
 	}
 	ui.setAllDamageFilterOptions(filterNPCNames, false)
 	ui.setDamageFilterOption(filterNPCNames, "npc-name:amarr sentry gun", true)
-	if got := incomingRates(ui, 0); !reflect.DeepEqual(got, map[string]float64{"Other / unresolved": 7}) || npcIncomingTotal(ui) != 70 || filteredTotal(ui) != 100 {
+	if got := incomingRates(ui, 0); !reflect.DeepEqual(got, map[string]float64{"Amarr Sentry Gun": 7}) || npcIncomingTotal(ui) != 70 || filteredTotal(ui) != 100 {
 		t.Fatalf("NPC filter leaked source data: %v", got)
 	}
 	chooseGraphMenuItem(t, ui.incomingGroupingMenu(), incomingByNPCType)

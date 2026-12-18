@@ -67,6 +67,10 @@ func incomingSourceGroup(source damageSource, mode string) damageFilterOption {
 	other := damageFilterOption{Key: "other", Label: "Other / unresolved"}
 	switch mode {
 	case incomingByAttacker:
+		if source.NPC {
+			name, _ := npcFilterOptions(source)
+			return name
+		}
 		if source.Hull != "" {
 			return damageFilterOption{Key: "ship:" + characterKey(source.Name), Label: source.Name}
 		}
